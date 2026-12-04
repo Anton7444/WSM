@@ -42,21 +42,22 @@ jobs:
       - name: Configure CMake (${{ matrix.arch }})
         shell: pwsh
         run: |
+          if (-not (Get-Command ninja -ErrorAction SilentlyContinue)) { choco install ninja -y --no-progress }
           cmake -S . -B build/${{ matrix.arch }} `
-            -G "Visual Studio 17 2022" `
-            -A ${{ matrix.vs_arch }} `
+            -G Ninja `
+            -DCMAKE_BUILD_TYPE=Release `
             -DWSM_WEBVIEW2_DIR="${{ github.workspace }}/third_party/webview2"
 
       - name: Build (${{ matrix.arch }})
         shell: pwsh
-        run: cmake --build build/${{ matrix.arch }} --config Release --parallel
+        run: cmake --build build/${{ matrix.arch }} --parallel
 
       - name: Run unit tests (x64 host)
         if: ${{ matrix.run_tests }}
         shell: pwsh
         run: |
-          ./build/${{ matrix.arch }}/bin/Release/wsm_arm64_tests.exe
-          ./build/${{ matrix.arch }}/bin/Release/wsm_fullscreen_tests.exe
+          ./build/${{ matrix.arch }}/bin/wsm_arm64_tests.exe
+          ./build/${{ matrix.arch }}/bin/wsm_fullscreen_tests.exe
 
       - name: Stage host binaries (${{ matrix.arch }})
         shell: pwsh
@@ -65,7 +66,7 @@ jobs:
             -Version "0.2.3" `
             -Arch ${{ matrix.arch }} `
             -AllowHostOnly `
-            -BinDir "${{ github.workspace }}/build/${{ matrix.arch }}/bin/Release"
+            -BinDir "${{ github.workspace }}/build/${{ matrix.arch }}/bin"
 
       - name: Upload WSM-${{ matrix.arch }} artifact
         uses: actions/upload-artifact@v4
