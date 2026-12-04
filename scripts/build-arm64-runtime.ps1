@@ -26,7 +26,7 @@ $whp = Get-WindowsOptionalFeature -Online -FeatureName HypervisorPlatform -Error
 if ($whp -and $whp.State -ne "Enabled") {
     Write-Host "==> Enabling Windows Hypervisor Platform (requires Administrator + reboot)..."
     Enable-WindowsOptionalFeature -Online -FeatureName HypervisorPlatform -NoRestart | Out-Null
-    Write-Warning "Windows Hypervisor Platform was enabled. Reboot Windows before starting macOS."
+    Write-Warning "Windows Hypervisor Platform was enabled. Reboot Windows after this build finishes."
 }
 
 # 2. Ensure MSYS2 & Git are installed
@@ -52,7 +52,7 @@ $content = Get-Content -Raw $installCtl
 if ($content -notmatch "CLANGARM64") {
     Write-Host "==> Patching reims-vgpu scripts/install-ctl.sh for MSYS2 CLANGARM64..."
     $arm64Case = @'
-  MINGW64*/aarch64|CLANGARM64*/aarch64|MSYS*/aarch64)
+  MINGW*/aarch64|CLANGARM64*/aarch64|MSYS*/aarch64)
     [[ ${MSYSTEM:-} == CLANGARM64 ]] || die "on Windows ARM64, run in MSYS2 CLANGARM64 shell"
     PLATFORM=windows-aarch64
     QEMU_TARGETS=(aarch64-softmmu)
@@ -62,30 +62,42 @@ if ($content -notmatch "CLANGARM64") {
 '@
     $content = $content -replace '(case "\$OS/\$ARCH" in\r?\n)', "`$1$arm64Case`n"
     $content = $content -replace 'x86_64-pc-windows-gnullvm', 'aarch64-pc-windows-gnullvm'
-    Set-Content -LiteralPath $installCtl -Value $content -NoNewline
+    $content = $content -replace 'mingw-w64-clang-x86_64-', 'mingw-w64-clang-aarch64-'
+    $content = $content -replace '/clang64/', '/clangarm64/'
+    $content = $content -replace '\r\n', "`n"
+    [IO.File]::WriteAllText($installCtl, $content, [Text.UTF8Encoding]::new($false))
 }
 
 # 5. Build reims-vgpu, QEMU (aarch64-softmmu + WHPX + vmapple), reims-ctl, reims-restore in CLANGARM64
-$msysCheckout = (& $bash -lc "cygpath -u '$Checkout'").Trim()
-$msysWsmRoot  = (& $bash -lc "cygpath -u '$WsmRoot'").Trim()
+$msysCheckout = (& $bash -lc "cygpath -u '$($Checkout -replace '\\','/')'").Trim()
+$msysWsmRoot  = (& $bash -lc "cygpath -u '$($WsmRoot -replace '\\','/')'").Trim()
+$buildScriptPath = Join-Path $env:TEMP "wsm-build-arm64.sh"
 $buildCmd = @"
+#!/usr/bin/env bash
 set -euo pipefail
 export MSYSTEM=CLANGARM64
+export MSYS2_PATH_TYPE=inherit
 source /etc/profile
-pacman -Sy --noconfirm --needed mingw-w64-clang-aarch64-toolchain mingw-w64-clang-aarch64-glib2 \
-  mingw-w64-clang-aarch64-pixman mingw-w64-clang-aarch64-gnutls mingw-w64-clang-aarch64-libusb \
-  mingw-w64-clang-aarch64-usbredir mingw-w64-clang-aarch64-libslirp mingw-w64-clang-aarch64-gtk3 \
-  mingw-w64-clang-aarch64-vulkan-loader mingw-w64-clang-aarch64-meson mingw-w64-clang-aarch64-ninja \
-  mingw-w64-clang-aarch64-pkgconf git base-devel
+pacman -Sy --noconfirm --needed \
+  mingw-w64-clang-aarch64-toolchain mingw-w64-clang-aarch64-glib2 \
+  mingw-w64-clang-aarch64-pixman mingw-w64-clang-aarch64-gnutls \
+  mingw-w64-clang-aarch64-libusb mingw-w64-clang-aarch64-usbredir \
+  mingw-w64-clang-aarch64-libslirp mingw-w64-clang-aarch64-gtk3 \
+  mingw-w64-clang-aarch64-vulkan-loader mingw-w64-clang-aarch64-meson \
+  mingw-w64-clang-aarch64-ninja mingw-w64-clang-aarch64-pkgconf \
+  git base-devel
 cd '$msysCheckout'
 export CARGO_INSTALL_ROOT='$msysWsmRoot/cache/cargo'
 export XDG_DATA_HOME='$msysWsmRoot/runtime'
 export XDG_CACHE_HOME='$msysWsmRoot/cache'
+export REIMS_INSTALL_SKIP_HOST_CHECKS=1
 ./scripts/install-ctl.sh --yes
-"@
+"@ -replace "\r\n", "`n"
+[IO.File]::WriteAllText($buildScriptPath, $buildCmd, [Text.UTF8Encoding]::new($false))
+$msysBuildScript = (& $bash -lc "cygpath -u '$($buildScriptPath -replace '\\','/')'").Trim()
 
 Write-Host "==> Building ARM64 reims-vgpu + QEMU + reims-ctl + reims-restore in MSYS2 CLANGARM64..."
-& $bash -lc $buildCmd
+& $bash -l $msysBuildScript
 if ($LASTEXITCODE -ne 0) { throw "CLANGARM64 build failed with exit code $LASTEXITCODE" }
 
 Write-Host "==> Done! ARM64 runtime installed under $WsmRoot\cache\cargo\bin and $WsmRoot\runtime\reims-ctl"
