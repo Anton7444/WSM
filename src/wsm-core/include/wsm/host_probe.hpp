@@ -31,6 +31,8 @@ struct GpuAdapterInfo {
 
 struct HostSystemReport {
     std::string os_version;
+    std::string host_arch;
+    bool is_arm64_host = false;
     std::string cpu_name;
     uint32_t logical_cpus = 0;
     uint64_t total_ram_bytes = 0;
@@ -41,6 +43,8 @@ struct HostSystemReport {
     uint64_t storage_free_bytes = 0;
 };
 
+bool is_arm64_windows_host();
+std::string detect_host_arch();
 WhpxCapabilities probe_whpx(bool verify_partition_lifecycle = true);
 GpuAdapterInfo probe_primary_gpu();
 HostSystemReport probe_host_system(const std::string& wsm_root = wsm::core::resolve_wsm_root() + "");

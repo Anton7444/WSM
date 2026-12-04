@@ -18,11 +18,25 @@ enum class VmState {
     Crashed,
 };
 
+enum class GuestArch {
+    X86_64,
+    Arm64,
+};
+
+inline std::string default_qemu_binary(GuestArch arch) {
+    const std::string base = wsm::core::resolve_wsm_root() + "\\runtime\\reims-ctl\\qemu\\current\\bin\\";
+    return arch == GuestArch::Arm64 ? (base + "qemu-system-aarch64.exe")
+                                    : (base + "qemu-system-x86_64.exe");
+}
+
 struct VmConfig {
     std::string name = "wsm-default";
-    std::string qemu_binary = wsm::core::resolve_wsm_root() + "\\runtime\\reims-ctl\\qemu\\current\\bin\\qemu-system-x86_64.exe";
+    GuestArch guest_arch = GuestArch::X86_64;
+    std::string qemu_binary = default_qemu_binary(GuestArch::X86_64);
     std::string ovmf_code_path = wsm::core::resolve_wsm_root() + "\\runtime\\reims-ctl\\vms\\wsm-default\\OVMF_CODE.fd";
     std::string ovmf_vars_path = wsm::core::resolve_wsm_root() + "\\runtime\\reims-ctl\\vms\\wsm-default\\OVMF_VARS.fd";
+    std::string arm64_firmware_code_path = wsm::core::resolve_wsm_root() + "\\runtime\\reims-ctl\\vms\\wsm-default\\AAVMF_CODE.fd";
+    std::string arm64_firmware_vars_path = wsm::core::resolve_wsm_root() + "\\runtime\\reims-ctl\\vms\\wsm-default\\AAVMF_VARS.fd";
     std::string opencore_disk = wsm::core::resolve_wsm_root() + "\\runtime\\reims-ctl\\vms\\wsm-default\\opencore.qcow2";
     std::string system_disk = wsm::core::resolve_wsm_root() + "\\runtime\\reims-ctl\\vms\\wsm-default\\disk.qcow2";
     std::string reims_rom_path = wsm::core::resolve_wsm_root() + "\\runtime\\reims-ctl\\prebuilt\\ReimsGraphics-4da5fbb5f7090a4f.rom";
@@ -36,6 +50,7 @@ struct VmConfig {
     bool headless = true; // REIMS_VGPU_WINDOW=0 for rootless mode
     bool enable_reims_vgpu = true;
     bool enable_whpx = true;
+    bool allow_tcg_fallback = true; // On ARM64 hosts, x86-64 guests cannot use WHPX and fall back to TCG
 
     uint16_t qmp_port = 4444;
     uint16_t agent_port = 4445;     // Host <-> Guest WSM agent bridge

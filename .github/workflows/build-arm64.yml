@@ -1,0 +1,74 @@
+name: Build Windows ARM64 & x64
+
+on:
+  push:
+    branches: [main, arm64-snapdragon]
+  pull_request:
+    branches: [main, arm64-snapdragon]
+  workflow_dispatch:
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            vs_arch: ARM64
+            run_tests: false
+          - arch: x64
+            vs_arch: x64
+            run_tests: true
+
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup MSVC (${{ matrix.vs_arch }})
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: ${{ matrix.vs_arch }}
+
+      - name: Download Microsoft.Web.WebView2 SDK
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path third_party/webview2 | Out-Null
+          Invoke-WebRequest -Uri "https://www.nuget.org/api/v2/package/Microsoft.Web.WebView2/1.0.2903.40" -OutFile webview2.nupkg
+          Expand-Archive -Path webview2.nupkg -DestinationPath third_party/webview2 -Force
+          Remove-Item webview2.nupkg
+
+      - name: Configure CMake (${{ matrix.arch }})
+        shell: pwsh
+        run: |
+          cmake -S . -B build/${{ matrix.arch }} `
+            -G "Visual Studio 17 2022" `
+            -A ${{ matrix.vs_arch }} `
+            -DWSM_WEBVIEW2_DIR="${{ github.workspace }}/third_party/webview2"
+
+      - name: Build (${{ matrix.arch }})
+        shell: pwsh
+        run: cmake --build build/${{ matrix.arch }} --config Release --parallel
+
+      - name: Run unit tests (x64 host)
+        if: ${{ matrix.run_tests }}
+        shell: pwsh
+        run: |
+          ./build/${{ matrix.arch }}/bin/Release/wsm_arm64_tests.exe
+          ./build/${{ matrix.arch }}/bin/Release/wsm_fullscreen_tests.exe
+
+      - name: Stage host binaries (${{ matrix.arch }})
+        shell: pwsh
+        run: |
+          ./packaging/build-release.ps1 `
+            -Version "0.2.3" `
+            -Arch ${{ matrix.arch }} `
+            -AllowHostOnly `
+            -BinDir "${{ github.workspace }}/build/${{ matrix.arch }}/bin/Release"
+
+      - name: Upload WSM-${{ matrix.arch }} artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: WSM-0.2.3-${{ matrix.arch }}
+          path: dist/WSM-0.2.3-*.zip
