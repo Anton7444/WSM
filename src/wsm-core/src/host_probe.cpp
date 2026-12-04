@@ -90,23 +90,30 @@ std::string json_escape(const std::string& s) {
     return out;
 }
 
-std::string read_cpu_brand_string() {
+std::string read_cpu_brand_string(bool is_arm64) {
     HKEY hKey = nullptr;
+    const char* fallback = is_arm64 ? "Unknown ARM64 CPU" : "Unknown x86_64 CPU";
     if (RegOpenKeyExA(HKEY_LOCAL_MACHINE,
                       "HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0",
                       0, KEY_READ, &hKey) != ERROR_SUCCESS) {
-        return "Unknown x86_64 CPU";
+        return fallback;
     }
     char buf[256] = {};
     DWORD size = sizeof(buf) - 1;
     DWORD type = 0;
-    std::string result = "Unknown x86_64 CPU";
+    std::string result;
     if (RegQueryValueExA(hKey, "ProcessorNameString", nullptr, &type,
-                         reinterpret_cast<LPBYTE>(buf), &size) == ERROR_SUCCESS) {
+                         reinterpret_cast<LPBYTE>(buf), &size) == ERROR_SUCCESS && buf[0] != '\0') {
         result = buf;
+    } else {
+        size = sizeof(buf) - 1;
+        if (RegQueryValueExA(hKey, "Identifier", nullptr, &type,
+                             reinterpret_cast<LPBYTE>(buf), &size) == ERROR_SUCCESS && buf[0] != '\0') {
+            result = buf;
+        }
     }
     RegCloseKey(hKey);
-    return result;
+    return result.empty() ? fallback : result;
 }
 
 std::string read_os_version() {
@@ -306,14 +313,34 @@ GpuAdapterInfo probe_primary_gpu() {
     return info;
 }
 
+bool is_arm64_windows_host() {
+    SYSTEM_INFO si{};
+    GetNativeSystemInfo(&si);
+    return si.wProcessorArchitecture == PROCESSOR_ARCHITECTURE_ARM64;
+}
+
+std::string detect_host_arch() {
+    SYSTEM_INFO si{};
+    GetNativeSystemInfo(&si);
+    switch (si.wProcessorArchitecture) {
+        case PROCESSOR_ARCHITECTURE_ARM64: return "arm64";
+        case PROCESSOR_ARCHITECTURE_AMD64: return "x64";
+        case PROCESSOR_ARCHITECTURE_INTEL: return "x86";
+        case PROCESSOR_ARCHITECTURE_ARM:   return "arm";
+        default:                           return "unknown";
+    }
+}
+
 HostSystemReport probe_host_system(const std::string& wsm_root) {
     HostSystemReport r{};
     r.os_version = read_os_version();
-    r.cpu_name = read_cpu_brand_string();
+    r.host_arch = detect_host_arch();
+    r.is_arm64_host = (r.host_arch == "arm64");
+    r.cpu_name = read_cpu_brand_string(r.is_arm64_host);
     r.wsm_root = wsm_root;
 
     SYSTEM_INFO si{};
-    GetSystemInfo(&si);
+    GetNativeSystemInfo(&si);
     r.logical_cpus = si.dwNumberOfProcessors;
 
     MEMORYSTATUSEX ms{};
@@ -337,6 +364,8 @@ std::string host_report_to_json(const HostSystemReport& r) {
     std::ostringstream oss;
     oss << "{\n"
         << "  \"os_version\": \"" << json_escape(r.os_version) << "\",\n"
+        << "  \"host_arch\": \"" << json_escape(r.host_arch) << "\",\n"
+        << "  \"is_arm64_host\": " << (r.is_arm64_host ? "true" : "false") << ",\n"
         << "  \"cpu_name\": \"" << json_escape(r.cpu_name) << "\",\n"
         << "  \"logical_cpus\": " << r.logical_cpus << ",\n"
         << "  \"total_ram_mb\": " << (r.total_ram_bytes / (1024ULL * 1024ULL)) << ",\n"

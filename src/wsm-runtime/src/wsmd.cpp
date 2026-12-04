@@ -263,7 +263,10 @@ void hide_runtime_windows_once() {
     PROCESSENTRY32W pe{}; pe.dwSize = sizeof(pe);
     if (snap == INVALID_HANDLE_VALUE) return;
     if (Process32FirstW(snap, &pe)) do {
-        if (_wcsicmp(pe.szExeFile, L"qemu-system-x86_64.exe") == 0) pids.push_back(pe.th32ProcessID);
+        if (_wcsicmp(pe.szExeFile, L"qemu-system-x86_64.exe") == 0 ||
+            _wcsicmp(pe.szExeFile, L"qemu-system-aarch64.exe") == 0) {
+            pids.push_back(pe.th32ProcessID);
+        }
     } while (Process32NextW(snap, &pe));
     CloseHandle(snap);
     if (pids.empty()) return;
@@ -433,7 +436,8 @@ struct ProvisionState {
             << ",\"percent\":" << percent
             << ",\"exit_code\":" << exit_code
             << ",\"reims_ctl_ready\":" << (std::filesystem::exists(wsm::core::resolve_wsm_root() + "\\cache\\cargo\\bin\\reims-ctl.exe") ? "true" : "false")
-            << ",\"qemu_ready\":" << (std::filesystem::exists(wsm::core::resolve_wsm_root() + "\\runtime\\reims-ctl\\qemu\\current\\bin\\qemu-system-x86_64.exe") ? "true" : "false")
+            << ",\"qemu_ready\":" << ((std::filesystem::exists(wsm::core::resolve_wsm_root() + "\\runtime\\reims-ctl\\qemu\\current\\bin\\qemu-system-x86_64.exe") ||
+                                        std::filesystem::exists(wsm::core::resolve_wsm_root() + "\\runtime\\reims-ctl\\qemu\\current\\bin\\qemu-system-aarch64.exe")) ? "true" : "false")
             << ",\"vm_exists\":" << (std::filesystem::exists(wsm::core::resolve_wsm_root() + "\\runtime\\reims-ctl\\vms\\wsm-default\\vm.toml") ? "true" : "false")
             << ",\"logs\":[";
         for (size_t i = 0; i < logs.size(); ++i) {
@@ -822,8 +826,9 @@ int main() {
             if (!ph) return;
             wchar_t img[MAX_PATH] = {};
             DWORD n = MAX_PATH;
-            bool qemu = QueryFullProcessImageNameW(ph, 0, img, &n) && n > 22 &&
-                        _wcsicmp(img + n - 22, L"qemu-system-x86_64.exe") == 0;
+            bool qemu = QueryFullProcessImageNameW(ph, 0, img, &n) && (
+                            (n > 22 && _wcsicmp(img + n - 22, L"qemu-system-x86_64.exe") == 0) ||
+                            (n > 23 && _wcsicmp(img + n - 23, L"qemu-system-aarch64.exe") == 0));
             CloseHandle(ph);
             if (qemu) hide_runtime_windows_once();
         };
@@ -1193,7 +1198,7 @@ int main() {
             std::string cmd =
                 "powershell.exe -NoProfile -Command \""
                 "$env:XDG_DATA_HOME='" + wsm_root + "\\runtime'; $env:XDG_CACHE_HOME='" + wsm_root + "\\cache'; "
-                "Get-Process -Name qemu-system-x86_64 -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue; "
+                "Get-Process -Name qemu-system-x86_64,qemu-system-aarch64 -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue; "
                 "Start-Sleep -Milliseconds 400; "
                 "& '" + wsm_root + "\\cache\\cargo\\bin\\reims-ctl.exe' delete wsm-default --yes 2>&1; "
                 "$vmDir='" + wsm_root + "\\runtime\\reims-ctl\\vms\\wsm-default'; "

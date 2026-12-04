@@ -13,15 +13,26 @@
 #   runtime\reims-ctl\qemu\current\   QEMU with reims-vgpu, x86-64 only, debug info stripped
 #   runtime\reims-ctl\prebuilt\       the GPU option ROM and macOS GPU kexts
 #   licenses\
-param([string]$Version = "0.2.0", [switch]$NoZip, [string]$BinDir = "", [string]$QemuDir = "")
+param(
+    [string]$Version = "0.2.3",
+    [ValidateSet('x64', 'arm64')][string]$Arch = "x64",
+    [switch]$NoZip,
+    [switch]$AllowHostOnly,
+    [string]$BinDir = "",
+    [string]$QemuDir = ""
+)
 
 $ErrorActionPreference = 'Stop'
 $root  = Split-Path -Parent $PSScriptRoot
 if ($Version -notmatch '^[0-9A-Za-z][0-9A-Za-z._-]*$') { throw 'Invalid package version' }
-$stage = Join-Path $root "dist\WSM-$Version-win64"
-$zip   = Join-Path $root "dist\WSM-$Version-win64.zip"
+$archSuffix = if ($Arch -eq 'arm64') { 'win-arm64' } else { 'win64' }
+$stage = Join-Path $root "dist\WSM-$Version-$archSuffix"
+$zip   = Join-Path $root "dist\WSM-$Version-$archSuffix.zip"
 $strip = Join-Path $root "toolchains\msys64\clang64\bin\llvm-strip.exe"
-if (-not $BinDir) { $BinDir = Join-Path $root 'build\native\bin' }
+if (-not $BinDir) {
+    $candidate = Join-Path $root "build\$Arch\bin"
+    if (Test-Path $candidate) { $BinDir = $candidate } else { $BinDir = Join-Path $root 'build\native\bin' }
+}
 
 function Copy-Dir($from, $to, [string[]]$excludeFiles = @(), [string[]]$excludeDirs = @()) {
     New-Item -ItemType Directory -Force -Path $to | Out-Null
@@ -41,7 +52,7 @@ New-Item -ItemType Directory -Force -Path "$stage\bin", "$stage\ui", "$stage\lic
 # 1. WSM itself.
 foreach ($exe in 'wsm.exe', 'wsmd.exe', 'WsmManager.exe', 'wsmlaunch.exe') {
     $p = Join-Path $BinDir $exe
-    if (-not (Test-Path $p)) { throw "missing $exe - build first (cmake --build build\native)" }
+    if (-not (Test-Path $p)) { throw "missing $exe - build first (cmake --build build\$Arch)" }
     Copy-Item $p "$stage\bin\" -Force
 }
 Copy-Dir (Join-Path $root 'src\wsm-manager') "$stage\ui"
@@ -50,31 +61,46 @@ foreach ($d in 'agent', 'provision') {
 }
 
 # 2. The runtime owner.
-New-Item -ItemType Directory -Force -Path "$stage\cache\cargo\bin" | Out-Null
-foreach ($exe in 'reims-ctl.exe', 'reims-util.exe') { Copy-Item (Join-Path $root "cache\cargo\bin\$exe") "$stage\cache\cargo\bin\" -Force }
-Copy-Dir (Join-Path $root 'runtime\reims-ctl\prebuilt') "$stage\runtime\reims-ctl\prebuilt"
-
-# 3. QEMU, as a real folder (reims-ctl loads qemu\current\bin\qemu-system-x86_64.exe).
-#    Only what an x86-64 macOS guest uses: no firmware for other CPUs, no second (windowless)
-#    QEMU build, no developer tools.
-if (-not $QemuDir) { $QemuDir = Join-Path $root 'runtime\reims-ctl\qemu\current' }
-$qemu = (Get-Item -LiteralPath $QemuDir).FullName
-$t = (Get-Item $qemu).Target; if ($t) { $qemu = @($t)[0] }
-$otherCpus = @('edk2-aarch64-*', 'edk2-riscv64-*', 'edk2-loongarch64-*', 'hexagon*', 'hppa-firmware*', 'openbios-*',
-               's390-ccw.img', 'slof.bin', 'skiboot.lid', 'u-boot*', 'palcode-clipper', 'opensbi-*', 'npcm*',
-               'ast27x0_bootrom.bin', 'QEMU,*.bin', 'vof*.bin', 'pnv-pnor.bin', 'qemu_vga.ndrv', 'dtb')
-$devTools  = @('qemu-system-x86_64w.exe', 'qemu-io.exe', 'qemu-nbd.exe', 'qemu-storage-daemon.exe', 'qemu-edid.exe',
-               'elf2dmp.exe', '*.exe.debug-orig', '*.pdb')
-Copy-Dir $qemu "$stage\runtime\reims-ctl\qemu\current" ($otherCpus + $devTools) @('include')
-# These two files are required by the bundled x86-64 QEMU command line. A package
-# without them starts reims-ctl but fails before the guest is created (issue #38).
-foreach ($asset in 'share\kvmvapic.bin', 'share\efi-virtio.rom') {
-    $p = Join-Path "$stage\runtime\reims-ctl\qemu\current" $asset
-    if (-not (Test-Path $p -PathType Leaf)) { throw "missing required QEMU runtime asset in package: $asset" }
+$reimsBinDir = Join-Path $root 'cache\cargo\bin'
+$hasReims = (Test-Path (Join-Path $reimsBinDir 'reims-ctl.exe')) -and (Test-Path (Join-Path $reimsBinDir 'reims-util.exe'))
+if ($hasReims) {
+    New-Item -ItemType Directory -Force -Path "$stage\cache\cargo\bin" | Out-Null
+    foreach ($exe in 'reims-ctl.exe', 'reims-util.exe') { Copy-Item (Join-Path $reimsBinDir $exe) "$stage\cache\cargo\bin\" -Force }
+} elseif (-not $AllowHostOnly) {
+    throw "missing reims-ctl.exe / reims-util.exe (pass -AllowHostOnly to package host binaries without runtime)"
 }
-if (Test-Path $strip) {
-    Get-ChildItem "$stage\runtime\reims-ctl\qemu\current\bin\*.exe" | ForEach-Object { & $strip --strip-debug $_.FullName }
-} else { Write-Warning "llvm-strip not found: QEMU ships with debug info (~170 MB more)" }
+if (Test-Path (Join-Path $root 'runtime\reims-ctl\prebuilt')) {
+    Copy-Dir (Join-Path $root 'runtime\reims-ctl\prebuilt') "$stage\runtime\reims-ctl\prebuilt"
+} elseif (-not $AllowHostOnly) {
+    throw "missing runtime\reims-ctl\prebuilt"
+}
+
+# 3. QEMU, as a real folder (reims-ctl loads qemu\current\bin\qemu-system-<arch>.exe).
+if (-not $QemuDir) { $QemuDir = Join-Path $root 'runtime\reims-ctl\qemu\current' }
+if (Test-Path -LiteralPath $QemuDir) {
+    $qemu = (Get-Item -LiteralPath $QemuDir).FullName
+    $t = (Get-Item $qemu).Target; if ($t) { $qemu = @($t)[0] }
+    $otherCpus = @('edk2-riscv64-*', 'edk2-loongarch64-*', 'hexagon*', 'hppa-firmware*', 'openbios-*',
+                   's390-ccw.img', 'slof.bin', 'skiboot.lid', 'u-boot*', 'palcode-clipper', 'opensbi-*', 'npcm*',
+                   'ast27x0_bootrom.bin', 'QEMU,*.bin', 'vof*.bin', 'pnv-pnor.bin', 'qemu_vga.ndrv', 'dtb')
+    if ($Arch -eq 'x64') {
+        $otherCpus += 'edk2-aarch64-*'
+    }
+    $devTools  = @('qemu-system-x86_64w.exe', 'qemu-system-aarch64w.exe', 'qemu-io.exe', 'qemu-nbd.exe',
+                   'qemu-storage-daemon.exe', 'qemu-edid.exe', 'elf2dmp.exe', '*.exe.debug-orig', '*.pdb')
+    Copy-Dir $qemu "$stage\runtime\reims-ctl\qemu\current" ($otherCpus + $devTools) @('include')
+    if ($Arch -eq 'x64') {
+        foreach ($asset in 'share\kvmvapic.bin', 'share\efi-virtio.rom') {
+            $p = Join-Path "$stage\runtime\reims-ctl\qemu\current" $asset
+            if (-not (Test-Path $p -PathType Leaf)) { throw "missing required QEMU runtime asset in package: $asset" }
+        }
+    }
+    if (Test-Path $strip) {
+        Get-ChildItem "$stage\runtime\reims-ctl\qemu\current\bin\*.exe" | ForEach-Object { & $strip --strip-debug $_.FullName }
+    } else { Write-Warning "llvm-strip not found: QEMU ships with debug info (~170 MB more)" }
+} elseif (-not $AllowHostOnly) {
+    throw "missing QEMU directory: $QemuDir"
+}
 
 # 4. Licences (QEMU is GPL-2.0: its source is the reims-vgpu checkout's QEMU tree).
 foreach ($l in @(@('upstream\reims-vgpu\LICENSE', 'LICENSE-reims-vgpu.txt'), @('upstream\metal2vulkan\LICENSE', 'LICENSE-metal2vulkan.txt'),

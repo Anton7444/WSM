@@ -28,6 +28,10 @@ add_executable(wsm_runtime_storage_tests wsm_runtime_storage_tests.cpp)
 target_link_libraries(wsm_runtime_storage_tests PRIVATE wsm-appman)
 add_test(NAME wsm_runtime_storage_tests COMMAND wsm_runtime_storage_tests)
 
+add_executable(wsm_arm64_tests wsm_arm64_tests.cpp)
+target_link_libraries(wsm_arm64_tests PRIVATE wsm-core)
+add_test(NAME wsm_arm64_tests COMMAND wsm_arm64_tests)
+
 find_program(WSM_TEST_BASH NAMES bash PATHS "${PROJECT_SOURCE_DIR}/toolchains/msys64/usr/bin" NO_DEFAULT_PATH)
 if(WSM_TEST_BASH)
     add_executable(wsm_recovery_script_tests wsm_recovery_script_tests.cpp)

@@ -1,4 +1,5 @@
 #include "wsm/vm_manager.hpp"
+#include "wsm/host_probe.hpp"
 
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -13,6 +14,21 @@
 
 namespace wsm::core {
 
+namespace {
+
+std::string resolve_qemu_binary_for_config(const VmConfig& cfg) {
+    if (cfg.guest_arch == GuestArch::Arm64) {
+        const std::string x64_suffix = "qemu-system-x86_64.exe";
+        if (cfg.qemu_binary.size() >= x64_suffix.size() &&
+            cfg.qemu_binary.compare(cfg.qemu_binary.size() - x64_suffix.size(), x64_suffix.size(), x64_suffix) == 0) {
+            return cfg.qemu_binary.substr(0, cfg.qemu_binary.size() - x64_suffix.size()) + "qemu-system-aarch64.exe";
+        }
+    }
+    return cfg.qemu_binary;
+}
+
+} // namespace
+
 VmManager::~VmManager() {
     if (process_handle_) {
         CloseHandle(static_cast<HANDLE>(process_handle_));
@@ -26,56 +42,113 @@ VmManager::~VmManager() {
 
 std::string VmManager::build_qemu_command(const VmConfig& cfg) const {
     std::ostringstream cmd;
-    cmd << "\"" << cfg.qemu_binary << "\" "
-        << "-name \"" << cfg.name << "\" "
-        << "-machine q35,memory-backend=ram,max-ram-below-4g=1G "
-        << "-object memory-backend-ram,id=ram,size=" << cfg.ram_mb << "M,share=on ";
+    const bool arm64_host = is_arm64_windows_host();
+    const std::string qemu_bin = resolve_qemu_binary_for_config(cfg);
 
-    if (cfg.enable_whpx) {
-        cmd << "-accel whpx ";
-    }
+    cmd << "\"" << qemu_bin << "\" "
+        << "-name \"" << cfg.name << "\" ";
 
-    // Verified macOS Tahoe 26 WHPX CPU + PCI topology (matches reims-ctl slot assignments)
-    cmd << "-m " << cfg.ram_mb << "M "
-        << "-cpu Skylake-Client-noTSX-IBRS,kvm=on,vendor=GenuineIntel,+invtsc,vmware-cpuid-freq=on,"
-           "+ssse3,+sse4.2,+popcnt,+avx,+aes,+xsave,+xsaveopt,check "
-        << "-smp " << cfg.vcpus << ",sockets=1,cores=" << cfg.vcpus << ",threads=1 "
-        << "-global ICH9-LPC.acpi-pci-hotplug-with-bridge-support=off "
-        << "-global ICH9-LPC.disable_s3=1 "
-        << "-device pcie-root-port,bus=pcie.0,addr=0x1,slot=1,speed=16,width=32 ";
-
-    if (!cfg.smc_osk.empty()) {
-        cmd << "-device isa-applesmc,osk=\"" << cfg.smc_osk << "\" ";
-    }
-
-    cmd << "-smbios type=2 "
-        << "-smbios type=17,speed=2666,memory_type=26 "
-        << "-drive if=pflash,format=raw,readonly=on,file=\"" << cfg.ovmf_code_path << "\" "
-        << "-drive if=pflash,format=raw,file=\"" << cfg.ovmf_vars_path << "\" ";
-
-    // Storage on explicit PCI slot 0x2 (avoids collision with pcie-root-port at 0x1)
-    cmd << "-device ich9-ahci,id=sata,addr=0x2 ";
-    if (std::filesystem::exists(cfg.opencore_disk)) {
-        cmd << "-drive id=OpenCore,if=none,format=qcow2,file=\"" << cfg.opencore_disk << "\" "
-            << "-device ide-hd,bus=sata.2,drive=OpenCore,bootindex=1 ";
-    }
-    if (std::filesystem::exists(cfg.system_disk)) {
-        cmd << "-drive id=MacHDD,if=none,format=qcow2,cache.no-flush=on,file=\"" << cfg.system_disk << "\" "
-            << "-device ide-hd,bus=sata.3,drive=MacHDD,rotation_rate=1 ";
-    }
-
-    // Paravirtualized GPU (reims-graphics-pci, PCI 1234:5247 -> Metal2Vulkan)
-    // CRITICAL: -vga none prevents QEMU from attaching default VGA to pcie.0 slot 0x1!
-    if (cfg.enable_reims_vgpu) {
-        cmd << "-vga none "
-            << "-device reims-graphics-pci,id=gfx,bus=pcie.0,addr=0x4,resolution="
-            << cfg.display_width << "x" << cfg.display_height;
-        if (std::filesystem::exists(cfg.reims_rom_path)) {
-            cmd << ",romfile=\"" << cfg.reims_rom_path << "\"";
+    if (cfg.guest_arch == GuestArch::Arm64) {
+        // Experimental ARM64 macOS guest path (Snapdragon X Plus / Windows ARM64 WHPX or TCG)
+        const bool use_whpx = cfg.enable_whpx && arm64_host;
+        cmd << "-machine virt,gic-version=3,highmem=on,memory-backend=ram "
+            << "-object memory-backend-ram,id=ram,size=" << cfg.ram_mb << "M,share=on ";
+        if (use_whpx) {
+            cmd << "-accel whpx -cpu host ";
+        } else {
+            cmd << "-accel tcg,thread=multi -cpu max ";
         }
-        cmd << " ";
+        cmd << "-m " << cfg.ram_mb << "M "
+            << "-smp " << cfg.vcpus << ",sockets=1,cores=" << cfg.vcpus << ",threads=1 ";
+
+        const std::string& fw_code = std::filesystem::exists(cfg.arm64_firmware_code_path)
+            ? cfg.arm64_firmware_code_path
+            : cfg.ovmf_code_path;
+        const std::string& fw_vars = std::filesystem::exists(cfg.arm64_firmware_vars_path)
+            ? cfg.arm64_firmware_vars_path
+            : cfg.ovmf_vars_path;
+        cmd << "-drive if=pflash,format=raw,readonly=on,file=\"" << fw_code << "\" "
+            << "-drive if=pflash,format=raw,file=\"" << fw_vars << "\" ";
+
+        if (std::filesystem::exists(cfg.system_disk)) {
+            cmd << "-drive id=MacHDD,if=none,format=qcow2,cache.no-flush=on,file=\"" << cfg.system_disk << "\" "
+                << "-device virtio-blk-pci,drive=MacHDD,addr=0x2 ";
+        }
+        if (std::filesystem::exists(cfg.opencore_disk)) {
+            cmd << "-drive id=BootAux,if=none,format=qcow2,file=\"" << cfg.opencore_disk << "\" "
+                << "-device virtio-blk-pci,drive=BootAux ";
+        }
+
+        if (cfg.enable_reims_vgpu) {
+            cmd << "-vga none "
+                << "-device reims-graphics-pci,id=gfx,addr=0x4,resolution="
+                << cfg.display_width << "x" << cfg.display_height;
+            if (std::filesystem::exists(cfg.reims_rom_path)) {
+                cmd << ",romfile=\"" << cfg.reims_rom_path << "\"";
+            }
+            cmd << " ";
+        } else {
+            cmd << "-device virtio-gpu-pci,addr=0x4 ";
+        }
     } else {
-        cmd << "-vga std ";
+        // x86-64 macOS guest path (WHPX on x64 hosts; automatic TCG fallback on ARM64 hosts)
+        const bool use_whpx = cfg.enable_whpx && !arm64_host;
+        cmd << "-machine q35,memory-backend=ram,max-ram-below-4g=1G "
+            << "-object memory-backend-ram,id=ram,size=" << cfg.ram_mb << "M,share=on ";
+
+        if (use_whpx) {
+            cmd << "-accel whpx ";
+        } else if (cfg.allow_tcg_fallback || !cfg.enable_whpx) {
+            cmd << "-accel tcg,thread=multi ";
+        }
+
+        // Verified macOS Tahoe 26 WHPX CPU + PCI topology (matches reims-ctl slot assignments)
+        cmd << "-m " << cfg.ram_mb << "M ";
+        if (use_whpx) {
+            cmd << "-cpu Skylake-Client-noTSX-IBRS,kvm=on,vendor=GenuineIntel,+invtsc,vmware-cpuid-freq=on,"
+                   "+ssse3,+sse4.2,+popcnt,+avx,+aes,+xsave,+xsaveopt,check ";
+        } else {
+            cmd << "-cpu Skylake-Client-noTSX-IBRS,vendor=GenuineIntel,"
+                   "+ssse3,+sse4.2,+popcnt,+avx,+aes,+xsave,+xsaveopt ";
+        }
+        cmd << "-smp " << cfg.vcpus << ",sockets=1,cores=" << cfg.vcpus << ",threads=1 "
+            << "-global ICH9-LPC.acpi-pci-hotplug-with-bridge-support=off "
+            << "-global ICH9-LPC.disable_s3=1 "
+            << "-device pcie-root-port,bus=pcie.0,addr=0x1,slot=1,speed=16,width=32 ";
+
+        if (!cfg.smc_osk.empty()) {
+            cmd << "-device isa-applesmc,osk=\"" << cfg.smc_osk << "\" ";
+        }
+
+        cmd << "-smbios type=2 "
+            << "-smbios type=17,speed=2666,memory_type=26 "
+            << "-drive if=pflash,format=raw,readonly=on,file=\"" << cfg.ovmf_code_path << "\" "
+            << "-drive if=pflash,format=raw,file=\"" << cfg.ovmf_vars_path << "\" ";
+
+        // Storage on explicit PCI slot 0x2 (avoids collision with pcie-root-port at 0x1)
+        cmd << "-device ich9-ahci,id=sata,addr=0x2 ";
+        if (std::filesystem::exists(cfg.opencore_disk)) {
+            cmd << "-drive id=OpenCore,if=none,format=qcow2,file=\"" << cfg.opencore_disk << "\" "
+                << "-device ide-hd,bus=sata.2,drive=OpenCore,bootindex=1 ";
+        }
+        if (std::filesystem::exists(cfg.system_disk)) {
+            cmd << "-drive id=MacHDD,if=none,format=qcow2,cache.no-flush=on,file=\"" << cfg.system_disk << "\" "
+                << "-device ide-hd,bus=sata.3,drive=MacHDD,rotation_rate=1 ";
+        }
+
+        // Paravirtualized GPU (reims-graphics-pci, PCI 1234:5247 -> Metal2Vulkan)
+        // CRITICAL: -vga none prevents QEMU from attaching default VGA to pcie.0 slot 0x1!
+        if (cfg.enable_reims_vgpu) {
+            cmd << "-vga none "
+                << "-device reims-graphics-pci,id=gfx,bus=pcie.0,addr=0x4,resolution="
+                << cfg.display_width << "x" << cfg.display_height;
+            if (std::filesystem::exists(cfg.reims_rom_path)) {
+                cmd << ",romfile=\"" << cfg.reims_rom_path << "\"";
+            }
+            cmd << " ";
+        } else {
+            cmd << "-vga std ";
+        }
     }
 
     if (cfg.headless) {
@@ -140,12 +213,14 @@ bool VmManager::start(const VmConfig& cfg, std::string& err) {
         log_file_handle_ = nullptr;
     }
 
-    if (!std::filesystem::exists(cfg.qemu_binary)) {
-        err = "QEMU binary not found: " + cfg.qemu_binary;
+    const std::string qemu_bin = resolve_qemu_binary_for_config(cfg);
+    if (!std::filesystem::exists(qemu_bin)) {
+        err = "QEMU binary not found: " + qemu_bin;
         last_error_ = err;
         return false;
     }
-    if (!std::filesystem::exists(cfg.opencore_disk) || !std::filesystem::exists(cfg.system_disk)) {
+    const bool need_opencore = (cfg.guest_arch == GuestArch::X86_64);
+    if ((need_opencore && !std::filesystem::exists(cfg.opencore_disk)) || !std::filesystem::exists(cfg.system_disk)) {
         err = "macOS virtual disk or OpenCore image not found. Provision macOS in macOS Setup first.";
         last_error_ = err;
         state_ = VmState::NotInstalled;

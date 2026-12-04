@@ -131,7 +131,12 @@ int main(int argc, char** argv) {
         HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
         PROCESSENTRY32W pe{}; pe.dwSize = sizeof(pe);
         if (snap != INVALID_HANDLE_VALUE && Process32FirstW(snap, &pe)) {
-            do { if (_wcsicmp(pe.szExeFile, L"qemu-system-x86_64.exe") == 0) pids.push_back(pe.th32ProcessID); }
+            do {
+                if (_wcsicmp(pe.szExeFile, L"qemu-system-x86_64.exe") == 0 ||
+                    _wcsicmp(pe.szExeFile, L"qemu-system-aarch64.exe") == 0) {
+                    pids.push_back(pe.th32ProcessID);
+                }
+            }
             while (Process32NextW(snap, &pe));
         }
         if (snap != INVALID_HANDLE_VALUE) CloseHandle(snap);
@@ -167,6 +172,18 @@ int main(int argc, char** argv) {
     if (cmd == "vm-cmd") {
         wsm::core::VmManager vm;
         wsm::core::VmConfig cfg;
+        for (int i = 2; i + 1 < argc; ++i) {
+            if (std::string(argv[i]) == "--arch") {
+                std::string a = argv[i + 1];
+                if (a == "arm64" || a == "aarch64") {
+                    cfg.guest_arch = wsm::core::GuestArch::Arm64;
+                    cfg.qemu_binary = wsm::core::default_qemu_binary(cfg.guest_arch);
+                } else if (a == "x86_64" || a == "x64") {
+                    cfg.guest_arch = wsm::core::GuestArch::X86_64;
+                    cfg.qemu_binary = wsm::core::default_qemu_binary(cfg.guest_arch);
+                }
+            }
+        }
         std::cout << vm.build_qemu_command(cfg) << "\n";
         return 0;
     }

@@ -1,15 +1,26 @@
-; Build with ISCC /DStageDir="..." /DMyAppVersion="0.2.2" WSM-Setup.iss
+; Build with ISCC /DTargetArch=arm64 /DStageDir="..." /DMyAppVersion="0.2.3" wsm-setup.iss
 #ifndef MyAppVersion
-  #define MyAppVersion "0.2.2"
+  #define MyAppVersion "0.2.3"
+#endif
+#ifndef TargetArch
+  #define TargetArch "x64"
 #endif
 #ifndef AppIdValue
   #define AppIdValue "{{FC777B63-3C0A-4B29-9E05-817D50AA8BA9}"
 #endif
 #ifndef StageDir
-  #define StageDir SourcePath + "..\dist\WSM-" + MyAppVersion + "-win64"
+  #if TargetArch == "arm64"
+    #define StageDir SourcePath + "..\dist\WSM-" + MyAppVersion + "-win-arm64"
+  #else
+    #define StageDir SourcePath + "..\dist\WSM-" + MyAppVersion + "-win64"
+  #endif
 #endif
 #ifndef OutputName
-  #define OutputName "WSM-Setup-" + MyAppVersion
+  #if TargetArch == "arm64"
+    #define OutputName "WSM-Setup-" + MyAppVersion + "-arm64"
+  #else
+    #define OutputName "WSM-Setup-" + MyAppVersion
+  #endif
 #endif
 
 [Setup]
@@ -23,8 +34,13 @@ UsePreviousAppDir=yes
 DisableProgramGroupPage=yes
 DisableReadyPage=no
 PrivilegesRequired=lowest
+#if TargetArch == "arm64"
+ArchitecturesAllowed=arm64
+ArchitecturesInstallIn64BitMode=arm64
+#else
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
+#endif
 OutputDir={#SourcePath}..\dist
 OutputBaseFilename={#OutputName}
 SetupIconFile={#SourcePath}..\assets\brand\wsm.ico
