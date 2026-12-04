@@ -14,11 +14,8 @@ jobs:
       matrix:
         include:
           - arch: arm64
-            vs_arch: ARM64
+            vs_arch: amd64_arm64
             run_tests: false
-          - arch: x64
-            vs_arch: x64
-            run_tests: true
 
     runs-on: windows-latest
 
