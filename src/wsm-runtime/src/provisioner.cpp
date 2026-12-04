@@ -69,6 +69,7 @@ const char* prov_state_name(ProvState s) {
 Provisioner::Provisioner(std::string root) : root_(std::move(root)) {
     vm_dir_ = root_ + "\\runtime\\reims-ctl\\vms\\wsm-default";
     reims_ctl_ = root_ + "\\cache\\cargo\\bin\\reims-ctl.exe";
+    reims_restore_ = root_ + "\\cache\\cargo\\bin\\reims-restore.exe";
     qemu_img_ = root_ + "\\runtime\\reims-ctl\\qemu\\current\\bin\\qemu-img.exe";
     share_dir_ = root_ + "\\fs";
     if (fs::exists(root_ + "\\runtime\\config\\runtime-ready.json")) {
@@ -145,7 +146,11 @@ ProvPlan Provisioner::plan() const {
 // ---------------------------------------------------------------- process helpers
 
 int Provisioner::reims(const std::string& args, std::string* out) const {
-    std::string cmd = "\"" + reims_ctl_ + "\" " + args;
+    return run_tool(reims_ctl_, args, out);
+}
+
+int Provisioner::run_tool(const std::string& exe, const std::string& args, std::string* out) const {
+    std::string cmd = "\"" + exe + "\" " + args;
     SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
     HANDLE rd = nullptr, wr = nullptr;
     CreatePipe(&rd, &wr, &sa, 0);
@@ -337,9 +342,12 @@ bool Provisioner::open_recovery_terminal() {
 bool Provisioner::step_create_runtime() {
     if (fs::exists(vm_dir_ + "\\vm.toml")) { log("reusing existing runtime definition"); return true; }
     auto p = plan();
+    const bool arm64_host = wsm::core::is_arm64_windows_host();
     set(p.reuse_installer ? ProvState::CreatingRuntime : ProvState::Downloading, 2,
         p.reuse_installer ? "Preparing macOS" : "Downloading macOS from Apple",
-        p.reuse_installer ? "Using the installer already on this PC" : "About 19.7 GB");
+        arm64_host
+            ? (p.reuse_installer ? "Using cached macOS IPSW restore image" : "Downloading ARM64 macOS IPSW (~15-25 GB)")
+            : (p.reuse_installer ? "Using the installer already on this PC" : "About 19.7 GB"));
     // reims-util reuses a complete installer image in the downloads folder and resumes a partial one.
     std::string create_output;
     // The first macOS boot can speak Setup Assistant prompts before the account exists.
@@ -347,7 +355,10 @@ bool Provisioner::step_create_runtime() {
     MEMORYSTATUSEX memory{}; memory.dwLength = sizeof(memory);
     const uint64_t host_mib = GlobalMemoryStatusEx(&memory) ? memory.ullTotalPhys / (1024 * 1024) : 16384;
     const std::string memory_arg = std::to_string(setup_memory_mib(host_mib)) + "M";
-    int rc = reims("create wsm-default --macos tahoe --offline --memory " + memory_arg + " --cpus 4 --ssh-port 2222 --network false --audio false", &create_output);
+    const std::string create_args = arm64_host
+        ? ("create wsm-default --ipsw latest --memory " + memory_arg + " --cpus 4 --ssh-port 2222 --network false --audio false")
+        : ("create wsm-default --macos tahoe --offline --memory " + memory_arg + " --cpus 4 --ssh-port 2222 --network false --audio false");
+    int rc = reims(create_args, &create_output);
     if (rc != 0) {
         if (create_output.find("a VM named wsm-default already exists") != std::string::npos)
             fail("A WSM runtime with this name is already registered elsewhere. Save a diagnostic report so the existing runtime can be located safely.");
@@ -357,6 +368,37 @@ bool Provisioner::step_create_runtime() {
     }
     reims("set wsm-default --env REIMS_VGPU_WINDOW=1");
     return true;
+}
+
+bool Provisioner::step_prepare_arm64_eacs() {
+    set(ProvState::Installing, 55, "Preparing ARM64 macOS Data volume",
+        "First boot initializes the APFS Data volume via Ambrosia");
+    if (!fs::exists(reims_restore_)) {
+        fail("WSM's ARM64 restore helper (reims-restore.exe) is missing. Run scripts/build-arm64-runtime.ps1 first.");
+        return false;
+    }
+    for (int pass = 0; pass < 2; ++pass) {
+        if (!vm_running() && reims("start wsm-default") != 0) {
+            fail("ARM64 macOS runtime did not start.");
+            return false;
+        }
+        // On first boot from an IPSW, macOS creates its Data volume and resets the VM.
+        for (int t = 0; t < 600 && vm_running(); t += 5) {
+            Sleep(5000);
+        }
+        if (vm_running()) {
+            reims("stop wsm-default");
+            for (int t = 0; t < 60 && vm_running(); t += 2) Sleep(2000);
+        }
+        std::string eacs_out;
+        int rc = run_tool(reims_restore_, "finish-eacs \"" + vm_dir_ + "\"", &eacs_out);
+        if (rc == 0 && eacs_out.find("one more") == std::string::npos) {
+            break;
+        }
+    }
+    std::ofstream marker(vm_dir_ + "\\wsm-installing", std::ios::binary);
+    marker << "arm64 ipsw eacs completed\n";
+    return reims("start wsm-default") == 0;
 }
 
 bool Provisioner::step_boot_recovery(bool* setup_detected) {
@@ -1021,6 +1063,8 @@ void Provisioner::run() {
     }
     if (fs::exists(vm_dir_ + "\\wsm-installing")) {
         set(ProvState::Installing, 58, "Continuing macOS installation", "Using the installation already on this disk");
+    } else if (wsm::core::is_arm64_windows_host()) {
+        if (!step_prepare_arm64_eacs()) return;
     } else {
         bool already_at_setup = false;
         if (!step_boot_recovery(&already_at_setup)) return;

@@ -33,11 +33,14 @@ int main() {
     arm_cfg.enable_whpx = true;
     const std::string arm_cmd = vm.build_qemu_command(arm_cfg);
     WSM_CHECK(arm_cmd.find("qemu-system-aarch64.exe") != std::string::npos);
-    WSM_CHECK(arm_cmd.find("-machine virt,gic-version=3,highmem=on") != std::string::npos);
+    WSM_CHECK(arm_cmd.find("-machine vmapple,uuid=") != std::string::npos);
+    WSM_CHECK(arm_cmd.find("vmapple-virtio-blk-pci,variant=root,drive=root") != std::string::npos);
+    WSM_CHECK(arm_cmd.find("reims-graphics-pci,id=gfx") != std::string::npos);
+    WSM_CHECK(arm_cmd.find("addr=0x120000000,force-raw=on") != std::string::npos);
     if (wsm::core::is_arm64_windows_host()) {
-        WSM_CHECK(arm_cmd.find("-accel whpx -cpu host") != std::string::npos);
+        WSM_CHECK(arm_cmd.find("-accel whpx") != std::string::npos);
     } else {
-        WSM_CHECK(arm_cmd.find("-accel tcg,thread=multi -cpu max") != std::string::npos);
+        WSM_CHECK(arm_cmd.find("-accel tcg,thread=multi") != std::string::npos);
     }
 
     std::cout << "[test] 3. VmManager x86_64 guest command generation...\n";

@@ -49,47 +49,47 @@ std::string VmManager::build_qemu_command(const VmConfig& cfg) const {
         << "-name \"" << cfg.name << "\" ";
 
     if (cfg.guest_arch == GuestArch::Arm64) {
-        // Experimental ARM64 macOS guest path (Snapdragon X Plus / Windows ARM64 WHPX or TCG)
+        // ARM64 macOS guest path via reims-vgpu vmapple + Ambrosia (WHPX on Snapdragon X Plus or TCG fallback)
         const bool use_whpx = cfg.enable_whpx && arm64_host;
-        cmd << "-machine virt,gic-version=3,highmem=on,memory-backend=ram "
-            << "-object memory-backend-ram,id=ram,size=" << cfg.ram_mb << "M,share=on ";
+        const std::string fmt = (cfg.disk_format == "qcow2") ? "raw" : cfg.disk_format;
         if (use_whpx) {
-            cmd << "-accel whpx -cpu host ";
+            cmd << "-accel whpx ";
         } else {
-            cmd << "-accel tcg,thread=multi -cpu max ";
+            cmd << "-accel tcg,thread=multi ";
         }
-        cmd << "-m " << cfg.ram_mb << "M "
-            << "-smp " << cfg.vcpus << ",sockets=1,cores=" << cfg.vcpus << ",threads=1 ";
-
-        const std::string& fw_code = std::filesystem::exists(cfg.arm64_firmware_code_path)
-            ? cfg.arm64_firmware_code_path
-            : cfg.ovmf_code_path;
-        const std::string& fw_vars = std::filesystem::exists(cfg.arm64_firmware_vars_path)
-            ? cfg.arm64_firmware_vars_path
-            : cfg.ovmf_vars_path;
-        cmd << "-drive if=pflash,format=raw,readonly=on,file=\"" << fw_code << "\" "
-            << "-drive if=pflash,format=raw,file=\"" << fw_vars << "\" ";
-
-        if (std::filesystem::exists(cfg.system_disk)) {
-            cmd << "-drive id=MacHDD,if=none,format=qcow2,cache.no-flush=on,file=\"" << cfg.system_disk << "\" "
-                << "-device virtio-blk-pci,drive=MacHDD,addr=0x2 ";
-        }
-        if (std::filesystem::exists(cfg.opencore_disk)) {
-            cmd << "-drive id=BootAux,if=none,format=qcow2,file=\"" << cfg.opencore_disk << "\" "
-                << "-device virtio-blk-pci,drive=BootAux ";
-        }
+        cmd << "-machine vmapple,uuid=" << cfg.vmapple_ecid << ",memory-backend=ram "
+            << "-object memory-backend-ram,id=ram,size=" << cfg.ram_mb << "M,share=on "
+            << "-m " << cfg.ram_mb << "M "
+            << "-smp " << cfg.vcpus << " "
+            << "-bios \"" << cfg.ambrosia_bios_path << "\" "
+            << "-drive file=\"" << cfg.aux_disk << "\",if=pflash,format=raw "
+            << "-drive file=\"" << cfg.system_disk << "\",if=pflash,format=" << fmt << " "
+            << "-drive file=\"" << cfg.aux_disk << "\",if=none,id=aux,format=raw "
+            << "-drive file=\"" << cfg.system_disk << "\",if=none,id=root,format=" << fmt << " "
+            << "-device vmapple-virtio-blk-pci,variant=aux,drive=aux "
+            << "-device vmapple-virtio-blk-pci,variant=root,drive=root "
+            << "-netdev user,id=net0,ipv6=off,"
+            << "hostfwd=tcp:127.0.0.1:" << cfg.agent_port << "-:" << cfg.agent_port << ","
+            << "hostfwd=tcp:127.0.0.1:" << cfg.ssh_forward_port << "-:22 "
+            << "-device virtio-net-pci,netdev=net0,id=net0,romfile= ";
 
         if (cfg.enable_reims_vgpu) {
-            cmd << "-vga none "
-                << "-device reims-graphics-pci,id=gfx,addr=0x4,resolution="
-                << cfg.display_width << "x" << cfg.display_height;
-            if (std::filesystem::exists(cfg.reims_rom_path)) {
-                cmd << ",romfile=\"" << cfg.reims_rom_path << "\"";
-            }
-            cmd << " ";
+            cmd << "-device reims-graphics-pci,id=gfx,resolution="
+                << cfg.display_width << "x" << cfg.display_height << " ";
         } else {
-            cmd << "-device virtio-gpu-pci,addr=0x4 ";
+            cmd << "-device virtio-gpu-pci ";
         }
+
+        cmd << "-device loader,file=\"" << cfg.ambrosia_bundle_path << "\",addr=0x120000000,force-raw=on ";
+
+        if (cfg.headless) {
+            cmd << "-display none ";
+        }
+
+        cmd << "-qmp tcp:127.0.0.1:" << cfg.qmp_port << ",server=on,wait=off "
+            << "-serial file:\"" << cfg.log_dir << "\\" << cfg.name << "-serial.log\"";
+
+        return cmd.str();
     } else {
         // x86-64 macOS guest path (WHPX on x64 hosts; automatic TCG fallback on ARM64 hosts)
         const bool use_whpx = cfg.enable_whpx && !arm64_host;

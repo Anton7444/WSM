@@ -35,10 +35,13 @@ struct VmConfig {
     std::string qemu_binary = default_qemu_binary(GuestArch::X86_64);
     std::string ovmf_code_path = wsm::core::resolve_wsm_root() + "\\runtime\\reims-ctl\\vms\\wsm-default\\OVMF_CODE.fd";
     std::string ovmf_vars_path = wsm::core::resolve_wsm_root() + "\\runtime\\reims-ctl\\vms\\wsm-default\\OVMF_VARS.fd";
-    std::string arm64_firmware_code_path = wsm::core::resolve_wsm_root() + "\\runtime\\reims-ctl\\vms\\wsm-default\\AAVMF_CODE.fd";
-    std::string arm64_firmware_vars_path = wsm::core::resolve_wsm_root() + "\\runtime\\reims-ctl\\vms\\wsm-default\\AAVMF_VARS.fd";
+    std::string ambrosia_bios_path = wsm::core::resolve_wsm_root() + "\\runtime\\reims-ctl\\ambrosia\\ambrosia.bin";
+    std::string ambrosia_bundle_path = wsm::core::resolve_wsm_root() + "\\runtime\\reims-ctl\\prebuilt\\ambrosia-bundle.bin";
+    std::string aux_disk = wsm::core::resolve_wsm_root() + "\\runtime\\reims-ctl\\vms\\wsm-default\\aux.img";
+    std::string vmapple_ecid = "0x0000000000000001";
     std::string opencore_disk = wsm::core::resolve_wsm_root() + "\\runtime\\reims-ctl\\vms\\wsm-default\\opencore.qcow2";
     std::string system_disk = wsm::core::resolve_wsm_root() + "\\runtime\\reims-ctl\\vms\\wsm-default\\disk.qcow2";
+    std::string disk_format = "qcow2";
     std::string reims_rom_path = wsm::core::resolve_wsm_root() + "\\runtime\\reims-ctl\\prebuilt\\ReimsGraphics-4da5fbb5f7090a4f.rom";
     std::string shared_dir = wsm::core::resolve_wsm_root() + "\\fs";
     std::string log_dir = wsm::core::resolve_wsm_root() + "\\logs";

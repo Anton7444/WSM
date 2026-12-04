@@ -60,6 +60,7 @@ private:
     void set(ProvState s, double pct, const std::string& title, const std::string& detail = {});
     void fail(const std::string& why);
     bool step_create_runtime();
+    bool step_prepare_arm64_eacs();
     bool step_boot_recovery(bool* setup_detected = nullptr);
     bool step_install();
     bool step_wait_first_boot();
@@ -81,6 +82,7 @@ private:
     bool click_blue_button();       // Apple's first-run "Get Started"/"Continue", if on screen
 
     // helpers
+    int run_tool(const std::string& exe, const std::string& args, std::string* out = nullptr) const;
     int reims(const std::string& args, std::string* out = nullptr) const;
     bool vm_running() const;
     bool screen_dump(std::vector<uint8_t>& rgb, int& w, int& h) const;
@@ -92,7 +94,7 @@ private:
     uint64_t disk_bytes() const;
     void log(const std::string& line) const;
 
-    std::string root_, vm_dir_, reims_ctl_, qemu_img_, share_dir_;
+    std::string root_, vm_dir_, reims_ctl_, reims_restore_, qemu_img_, share_dir_;
     std::string vm_ = "wsm-default";
     int ssh_port_ = 2222;
     mutable std::mutex mu_;

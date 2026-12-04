@@ -59,6 +59,11 @@ Copy-Dir (Join-Path $root 'src\wsm-manager') "$stage\ui"
 foreach ($d in 'agent', 'provision') {
     Copy-Dir (Join-Path $root "src\wsm-guest\$d") "$stage\src\wsm-guest\$d"
 }
+if ($Arch -eq 'arm64') {
+    New-Item -ItemType Directory -Force -Path "$stage\scripts" | Out-Null
+    $armRuntimeScript = Join-Path $root 'scripts\build-arm64-runtime.ps1'
+    if (Test-Path $armRuntimeScript) { Copy-Item $armRuntimeScript "$stage\scripts\" -Force }
+}
 
 # 2. The runtime owner.
 $reimsBinDir = Join-Path $root 'cache\cargo\bin'
@@ -66,6 +71,8 @@ $hasReims = (Test-Path (Join-Path $reimsBinDir 'reims-ctl.exe')) -and (Test-Path
 if ($hasReims) {
     New-Item -ItemType Directory -Force -Path "$stage\cache\cargo\bin" | Out-Null
     foreach ($exe in 'reims-ctl.exe', 'reims-util.exe') { Copy-Item (Join-Path $reimsBinDir $exe) "$stage\cache\cargo\bin\" -Force }
+    $reimsRestore = Join-Path $reimsBinDir 'reims-restore.exe'
+    if (Test-Path $reimsRestore) { Copy-Item $reimsRestore "$stage\cache\cargo\bin\" -Force }
 } elseif (-not $AllowHostOnly) {
     throw "missing reims-ctl.exe / reims-util.exe (pass -AllowHostOnly to package host binaries without runtime)"
 }
